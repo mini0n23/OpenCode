@@ -29,10 +29,14 @@ ok   launcher disables model fetch
 ok   launcher clears OTLP endpoint
 ok   launcher enables network guard
 ok   launcher has remote opt-out
+ok   launcher has host allowlist
+ok   launcher has OpenCode Go mode
 ok   launcher forces private config
 ok   manager uses Termux shebang
 ok   netlock blocks remote hostnames
 ok   netlock allows loopback
+ok   netlock blocks unlisted numeric host
+ok   netlock allows allowlisted host
 ok   publish script syntax
 ok   local sidecar checksum
 ok   bad sidecar checksum is rejected
@@ -43,7 +47,7 @@ ok   integration: service starts through shim
 ok   integration: doctor
 ok   integration: uninstall
 
-43 passed, 0 failed, 0 skipped
+47 passed, 0 failed, 0 skipped
 ```
 
 `make check` also passes with `bash -n`, ShellCheck 0.11.0 and shfmt 3.11.0.
@@ -100,7 +104,7 @@ $ head -1 $PREFIX/bin/opencode-termux
 #!$PREFIX/bin/bash
 ```
 
-The release tarball `dist/opencode-termux-1.1.0.tar.gz` was extracted in the
+The release tarball `dist/opencode-termux-1.1.1.tar.gz` was extracted in the
 same Termux userland, and its `install.sh` produced the same result.
 
 ## Doctor
@@ -109,7 +113,7 @@ same Termux userland, and its `install.sh` produced the same result.
 $ opencode-termux doctor --offline
 opencode-termux doctor
 --------------------
-manager:  1.1.0
+manager:  1.1.1
 prefix:   $PREFIX
 arch:     x86_64
 

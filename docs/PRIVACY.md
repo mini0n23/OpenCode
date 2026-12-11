@@ -33,8 +33,9 @@ these network paths:
 | Endpoint / feature | When it is used | Default in this launcher |
 |---|---|---|
 | Any non-loopback DNS/TCP/UDP from the OpenCode process | any remote feature | **blocked by netlock.so** |
-| Model provider API | when you send a prompt or connect a provider | blocked unless `OT_ALLOW_REMOTE=1` |
-| `models.opencode.ai` model catalog | when model fetching is enabled | disabled |
+| `opencode.ai` (OpenCode Go inference/auth) | OpenCode Go prompts/actions | allowed only in `opencode-go` mode |
+| `models.opencode.ai` model catalog | when model fetching is enabled | disabled; allowed in `opencode-go` mode if enabled |
+| Other model provider APIs | when you send a prompt or connect a provider | blocked unless `OT_ALLOW_REMOTE=1` |
 | `opencode.ai/update/...` | updater | disabled |
 | `opencode.ai/console`, auth and MCP OAuth URLs | console/auth/MCP sign-in actions | only if you run those actions with remote enabled |
 | `api.github.com` / `github.com` | GitHub Copilot provider, GitHub integration, plugin install | only if you configure/use them with remote enabled |
@@ -66,7 +67,8 @@ For the strongest practical separation:
    configure OpenCode to use `http://127.0.0.1:<port>`.
 2. Do not configure remote providers, plugins, MCP servers or GitHub
    integration.
-3. Keep the default guard on. Do not set `OT_ALLOW_REMOTE=1`.
+3. Keep the default guard on. Do not set `OT_ALLOW_REMOTE=1`; for OpenCode Go
+   use `OT_ALLOW_REMOTE=opencode-go` instead.
 4. Block Termux's network at the Android/VPN/firewall level. The preload guard
    covers the OpenCode process and service; an OS firewall also covers child
    tools such as shell commands, git and MCP servers.
@@ -80,9 +82,25 @@ For the strongest practical separation:
 With those steps, the OpenCode process can only use loopback, and the OS
 firewall closes the remaining child-tool path.
 
-## Remote providers
+## OpenCode Go only
 
-If you intentionally use a remote model provider, start OpenCode with:
+If OpenCode Go is the only provider you use:
+
+```bash
+OT_ALLOW_REMOTE=opencode-go opencode
+```
+
+The guard stays loaded and allows only `opencode.ai` and
+`models.opencode.ai`. Every other remote host is refused. Your prompts go to
+OpenCode Go, and no other provider or service receives them from the OpenCode
+process.
+
+This is the recommended remote mode. It is not the same as `OT_ALLOW_REMOTE=1`,
+which disables the guard for all hosts.
+
+## Other remote providers
+
+For a non-OpenCode provider:
 
 ```bash
 OT_ALLOW_REMOTE=1 opencode
@@ -94,7 +112,8 @@ launcher.
 
 ## Bottom line
 
-For the OpenCode process: **yes, it is now guarded local-only by default.**
-For the entire OpenCode + Android + AI-platform stack: **the last step is an
-OS firewall for child tools and the platform itself.** I cannot honestly
-certify the operating system or the AI platform from inside this repository.
+For the OpenCode process: **yes, it is guarded local-only by default, and
+OpenCode Go can be allowlisted without opening anything else.** For the
+entire OpenCode + Android + AI-platform stack: **the last step is an OS
+firewall for child tools and the platform itself.** I cannot honestly certify
+the operating system or the AI platform from inside this repository.

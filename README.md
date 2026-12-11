@@ -48,16 +48,26 @@ Network access happens only in these cases:
 | `opencode-termux update --check --download` | `api.github.com` | you pass the flags |
 | `pkg install ...` | Termux package mirrors | dependency install |
 | OpenCode process | loopback only | always, by default |
-| OpenCode process | remote providers | only with `OT_ALLOW_REMOTE=1` |
+| OpenCode process | `opencode.ai`, `models.opencode.ai` | `OT_ALLOW_REMOTE=opencode-go` |
+| OpenCode process | any remote host | `OT_ALLOW_REMOTE=1` (not recommended) |
 
 If you want model-catalog fetching, start OpenCode with
-`OT_ALLOW_MODELS_FETCH=1 OT_ALLOW_REMOTE=1`. The remote flag is required
-because the network guard also blocks the catalog host; otherwise it stays
-disabled.
+`OT_ALLOW_MODELS_FETCH=1`. In `opencode-go` mode the catalog host is already
+allowed; in any other mode add `models.opencode.ai` to `OT_ALLOW_HOSTS`.
 
-If you need a remote model provider, set `OT_ALLOW_REMOTE=1`. That disables
-the network guard and the provider will receive your prompts and context.
-For a local model, leave the guard on.
+If you only use **OpenCode Go**:
+
+```bash
+OT_ALLOW_REMOTE=opencode-go opencode
+```
+
+The guard stays on and allows only `opencode.ai` and `models.opencode.ai`.
+Your prompts go to OpenCode Go and nowhere else. Every other remote host is
+still refused.
+
+If you need a different remote provider, set `OT_ALLOW_REMOTE=1`. That
+disables the network guard and any configured provider can receive your
+prompts and context. For a local model, leave the guard on.
 
 The guard covers the OpenCode process and its background service. Tools that
 OpenCode spawns as Termux/bionic child processes are outside its scope; a
@@ -175,9 +185,10 @@ Uninstall options:
 Runtime privacy switches:
 
 ```text
-OT_ALLOW_REMOTE=1       allow remote model providers (disables the guard)
-OT_ALLOW_MODELS_FETCH=1 allow fetching the model catalog (also needs
-                        OT_ALLOW_REMOTE=1)
+OT_ALLOW_REMOTE=opencode-go  allow only OpenCode hosts (recommended for Go)
+OT_ALLOW_REMOTE=1            allow all remote hosts (disables the guard)
+OT_ALLOW_HOSTS=a,b           custom host allowlist for the guard
+OT_ALLOW_MODELS_FETCH=1      allow fetching the model catalog
 ```
 
 ## How it works
@@ -238,15 +249,16 @@ opencode service start
 
 **Remote provider cannot connect**
 
-The default network guard allows only loopback. If you intentionally use a
-remote provider:
+The default network guard allows only loopback. If you use **OpenCode Go**:
 
 ```bash
-OT_ALLOW_REMOTE=1 opencode
+OT_ALLOW_REMOTE=opencode-go opencode
 ```
 
-That disables the guard for the process; the provider will receive your
-prompts and context. For a local model, keep the default.
+That keeps the guard on and allows only `opencode.ai` and
+`models.opencode.ai`. For any other remote provider, `OT_ALLOW_REMOTE=1`
+disables the guard; that provider will receive your prompts and context. For
+a local model, keep the default.
 
 **TLS or DNS errors**
 

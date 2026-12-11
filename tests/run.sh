@@ -115,6 +115,10 @@ check "launcher enables network guard" \
     grep -q 'OPENCODE_NETLOCK' "$OT_LAUNCHER"
 check "launcher has remote opt-out" \
     grep -q 'OT_ALLOW_REMOTE' "$OT_LAUNCHER"
+check "launcher has host allowlist" \
+    grep -q 'OT_ALLOW_HOSTS' "$OT_LAUNCHER"
+check "launcher has OpenCode Go mode" \
+    grep -q 'opencode.ai,models.opencode.ai' "$OT_LAUNCHER"
 check "launcher forces private config" \
     grep -q 'OPENCODE_CONFIG_CONTENT' "$OT_LAUNCHER"
 
@@ -155,6 +159,25 @@ if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     fi
     kill "$http_pid" 2>/dev/null || true
     wait "$http_pid" 2>/dev/null || true
+
+    if env -i PATH=/usr/bin:/bin \
+        LD_PRELOAD="$NL" OPENCODE_NETLOCK_LOG="$NL_LOG" \
+        python3 -c 'import socket; socket.getaddrinfo("192.0.2.1", 80)' \
+        >/dev/null 2>&1; then
+        fail "netlock blocks unlisted numeric host"
+    else
+        pass "netlock blocks unlisted numeric host"
+    fi
+
+    if env -i PATH=/usr/bin:/bin \
+        LD_PRELOAD="$NL" OPENCODE_NETLOCK_LOG="$NL_LOG" \
+        OT_ALLOW_HOSTS=192.0.2.1 \
+        python3 -c 'import socket; socket.getaddrinfo("192.0.2.1", 80)' \
+        >/dev/null 2>&1; then
+        pass "netlock allows allowlisted host"
+    else
+        fail "netlock allows allowlisted host"
+    fi
 else
     skip "netlock behavior (curl and python3 required)"
 fi

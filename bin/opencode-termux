@@ -9,7 +9,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-APP_VERSION="1.1.0"
+APP_VERSION="1.1.1"
 UPSTREAM_REPO="anomalyco/opencode"
 
 # ---------------------------------------------------------------------------
@@ -477,24 +477,40 @@ for cert in "\$OT_PREFIX/etc/tls/cert.pem" "\$OT_GLIBC/etc/ssl/certs/ca-certific
         break
     fi
 done
-if [ "\${OT_ALLOW_REMOTE:-0}" != "1" ]; then
-    if [ ! -f "\$OT_NETLOCK" ]; then
-        printf '%s\n' "opencode-termux: network guard is missing; reinstall or set OT_ALLOW_REMOTE=1" >&2
-        exit 1
-    fi
-    export OPENCODE_NETLOCK="\$OT_NETLOCK"
-    if [ -f "\$OT_SHIM" ]; then
-        export LD_PRELOAD="\$OT_NETLOCK \$OT_SHIM"
-    else
-        export LD_PRELOAD="\$OT_NETLOCK"
-    fi
-else
-    unset OPENCODE_NETLOCK
-    if [ -f "\$OT_SHIM" ]; then
-        export LD_PRELOAD="\$OT_SHIM"
-    fi
-    printf '%s\n' "opencode-termux: OT_ALLOW_REMOTE=1: remote providers can receive data" >&2
-fi
+case "\${OT_ALLOW_REMOTE:-0}" in
+    1|true|yes)
+        unset OPENCODE_NETLOCK
+        if [ -f "\$OT_SHIM" ]; then
+            export LD_PRELOAD="\$OT_SHIM"
+        fi
+        printf '%s\n' "opencode-termux: OT_ALLOW_REMOTE=1: all remote hosts are allowed" >&2
+        ;;
+    opencode-go)
+        export OT_ALLOW_HOSTS="\${OT_ALLOW_HOSTS:-opencode.ai,models.opencode.ai}"
+        if [ ! -f "\$OT_NETLOCK" ]; then
+            printf '%s\n' "opencode-termux: network guard is missing; reinstall" >&2
+            exit 1
+        fi
+        export OPENCODE_NETLOCK="\$OT_NETLOCK"
+        if [ -f "\$OT_SHIM" ]; then
+            export LD_PRELOAD="\$OT_NETLOCK \$OT_SHIM"
+        else
+            export LD_PRELOAD="\$OT_NETLOCK"
+        fi
+        ;;
+    *)
+        if [ ! -f "\$OT_NETLOCK" ]; then
+            printf '%s\n' "opencode-termux: network guard is missing; reinstall or set OT_ALLOW_REMOTE=1" >&2
+            exit 1
+        fi
+        export OPENCODE_NETLOCK="\$OT_NETLOCK"
+        if [ -f "\$OT_SHIM" ]; then
+            export LD_PRELOAD="\$OT_NETLOCK \$OT_SHIM"
+        else
+            export LD_PRELOAD="\$OT_NETLOCK"
+        fi
+        ;;
+esac
 exec "\$OT_LOADER" --library-path "\$OT_GLIBC/lib" "\$OT_BIN" "\$@"
 EOF
     chmod 755 "$OT_LAUNCHER" ||
@@ -611,17 +627,20 @@ Environment:
   OT_OPENCODE_SOURCE  Default local tarball or binary for install
   OT_SHIM_FILE        Override the exec shim path
   OT_NETLOCK_FILE     Override the network guard path
-  OT_ALLOW_REMOTE     Set to 1 to allow remote providers (disables the guard)
+  OT_ALLOW_REMOTE     1 = allow all remote hosts (disables the guard)
+                      opencode-go = allow only opencode.ai
+  OT_ALLOW_HOSTS      Comma-separated hostnames to allow through the guard
   OT_ALLOW_MODELS_FETCH
                       Set to 1 to let OpenCode fetch its model catalog
-                      (requires OT_ALLOW_REMOTE=1)
+                      (requires remote mode with models.opencode.ai allowed)
 
 Privacy:
   Without --download this manager makes no network requests of its own.
   It sends no telemetry and stores no identity information.
   By default the launcher blocks non-loopback DNS, TCP and UDP from the
-  OpenCode process. Set OT_ALLOW_REMOTE=1 only when you need a remote model
-  provider; that provider will receive your prompts and context.
+  OpenCode process. OT_ALLOW_REMOTE=opencode-go keeps the guard on and allows
+  only opencode.ai; OT_ALLOW_REMOTE=1 allows every remote host. A remote
+  provider will receive your prompts and context.
 EOF
 }
 
@@ -755,7 +774,7 @@ cmd_install() {
     log "  Start it:   ${C_BOLD}opencode${C_RESET}"
     log "  Diagnose:   ${C_BOLD}opencode-termux doctor${C_RESET}"
     log ""
-    log "${C_DIM}Network: local-only by default. Set OT_ALLOW_REMOTE=1 for a remote provider.${C_RESET}"
+    log "${C_DIM}Network: local-only. OT_ALLOW_REMOTE=opencode-go for OpenCode Go; =1 for any remote.${C_RESET}"
     log "${C_DIM}Config:  ~/.config/opencode${C_RESET}"
 }
 
@@ -906,11 +925,17 @@ cmd_doctor() {
     else
         doctor_fail "Missing network guard (reinstall from the project checkout)"
     fi
-    if [[ "${OT_ALLOW_REMOTE:-0}" == "1" ]]; then
-        doctor_warn "Remote network allowed (OT_ALLOW_REMOTE=1)"
-    else
-        doctor_ok "Remote network disabled by default"
-    fi
+    case "${OT_ALLOW_REMOTE:-0}" in
+        1 | true | yes)
+            doctor_warn "All remote hosts allowed (OT_ALLOW_REMOTE=1)"
+            ;;
+        opencode-go)
+            doctor_ok "Remote network limited to OpenCode hosts"
+            ;;
+        *)
+            doctor_ok "Remote network disabled by default"
+            ;;
+    esac
     if [[ -x "$OT_LAUNCHER" ]]; then
         doctor_ok "opencode launcher"
     else

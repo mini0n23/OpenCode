@@ -91,12 +91,17 @@ interposes `connect`, `getaddrinfo`, `sendto` and `sendmsg`:
 - hostname resolution for anything other than loopback/localhost is refused
   before a DNS request is made.
 
+`OT_ALLOW_HOSTS` adds exact hostnames to the allowlist. When an allowed name
+is resolved, its addresses are remembered and TCP/UDP connections to those
+addresses are permitted. The launcher's `OT_ALLOW_REMOTE=opencode-go` mode
+sets this to `opencode.ai,models.opencode.ai`.
+
 The service self-spawn is a glibc process, so `execshim.so` adds the netlock
 and exec shim back into the service environment. Both the TUI process and the
 background service are covered.
 
 Set `OT_ALLOW_REMOTE=1` to start without the guard. That is required for a
-remote model provider and is an explicit trade-off.
+non-OpenCode remote provider and is an explicit trade-off.
 
 The guard covers the OpenCode process. Child tools that OpenCode spawns as
 Termux/bionic processes are outside a glibc preload; use an Android firewall
