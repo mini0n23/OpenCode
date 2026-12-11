@@ -92,6 +92,9 @@ $ head -1 $PREFIX/bin/opencode-termux
 #!$PREFIX/bin/bash
 ```
 
+The release tarball `dist/opencode-termux-1.0.0.tar.gz` was extracted in the
+same Termux userland, and its `install.sh` produced the same result.
+
 ## Doctor
 
 ```text
