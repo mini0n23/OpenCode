@@ -43,12 +43,19 @@ check "installer syntax" bash -n "$ROOT/install.sh"
 check "build script syntax" bash -n "$ROOT/shim/build.sh"
 check "publish script syntax" bash -n "$ROOT/scripts/publish.sh"
 check "shim source present" test -f "$ROOT/shim/execshim.c"
+check "netlock source present" test -f "$ROOT/shim/netlock.c"
 check "aarch64 shim present" test -f "$ROOT/shim/prebuilt/aarch64/execshim.so"
 check "x86_64 shim present" test -f "$ROOT/shim/prebuilt/x86_64/execshim.so"
+check "aarch64 netlock present" test -f "$ROOT/shim/prebuilt/aarch64/netlock.so"
+check "x86_64 netlock present" test -f "$ROOT/shim/prebuilt/x86_64/netlock.so"
 check "aarch64 shim checksum" bash -c \
     "cd '$ROOT/shim/prebuilt/aarch64' && sha256sum -c execshim.so.sha256 >/dev/null"
 check "x86_64 shim checksum" bash -c \
     "cd '$ROOT/shim/prebuilt/x86_64' && sha256sum -c execshim.so.sha256 >/dev/null"
+check "aarch64 netlock checksum" bash -c \
+    "cd '$ROOT/shim/prebuilt/aarch64' && sha256sum -c netlock.so.sha256 >/dev/null"
+check "x86_64 netlock checksum" bash -c \
+    "cd '$ROOT/shim/prebuilt/x86_64' && sha256sum -c netlock.so.sha256 >/dev/null"
 
 # ---------------------------------------------------------------------------
 # unit checks
@@ -104,6 +111,12 @@ check "launcher disables model fetch" \
     grep -q 'OPENCODE_DISABLE_MODELS_FETCH' "$OT_LAUNCHER"
 check "launcher clears OTLP endpoint" \
     grep -q 'unset OTEL_EXPORTER_OTLP_ENDPOINT' "$OT_LAUNCHER"
+check "launcher enables network guard" \
+    grep -q 'OPENCODE_NETLOCK' "$OT_LAUNCHER"
+check "launcher has remote opt-out" \
+    grep -q 'OT_ALLOW_REMOTE' "$OT_LAUNCHER"
+check "launcher forces private config" \
+    grep -q 'OPENCODE_CONFIG_CONTENT' "$OT_LAUNCHER"
 
 install_manager >/dev/null 2>&1
 check "manager uses Termux shebang" \
@@ -111,6 +124,40 @@ check "manager uses Termux shebang" \
 
 install_shim >/dev/null 2>&1
 check "shim installed" test -f "$OT_SHIM"
+check "netlock installed" test -f "$OT_NETLOCK"
+
+if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    NL="$ROOT/shim/prebuilt/x86_64/netlock.so"
+    NL_LOG="$TMP/netlock.log"
+    rm -f "$NL_LOG"
+
+    if env -i PATH=/usr/bin:/bin \
+        LD_PRELOAD="$NL" OPENCODE_NETLOCK_LOG="$NL_LOG" \
+        http_proxy= https_proxy= \
+        curl -sS --max-time 5 https://example.com -o /dev/null 2>/dev/null; then
+        fail "netlock blocks remote hostnames"
+    elif grep -q 'blocked resolve\|blocked connect' "$NL_LOG" 2>/dev/null; then
+        pass "netlock blocks remote hostnames"
+    else
+        fail "netlock blocks remote hostnames"
+    fi
+
+    python3 -m http.server 48080 --bind 127.0.0.1 \
+        >"$TMP/http.log" 2>&1 &
+    http_pid=$!
+    sleep 1
+    if env -i PATH=/usr/bin:/bin \
+        LD_PRELOAD="$NL" OPENCODE_NETLOCK_LOG="$NL_LOG" \
+        curl -sS --max-time 5 http://127.0.0.1:48080/ -o /dev/null; then
+        pass "netlock allows loopback"
+    else
+        fail "netlock allows loopback"
+    fi
+    kill "$http_pid" 2>/dev/null || true
+    wait "$http_pid" 2>/dev/null || true
+else
+    skip "netlock behavior (curl and python3 required)"
+fi
 
 printf 'local source\n' >"$TMP/source.bin"
 printf '%s  source.bin\n' "$(sha256sum "$TMP/source.bin" | awk '{print $1}')" \

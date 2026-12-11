@@ -124,6 +124,42 @@ static char **env_without_preload(char *const envp[]) {
     return out;
 }
 
+/*
+ * The managed service is a glibc process. Give it the same guards as the
+ * parent so it cannot bypass the local-only network policy. Bionic children
+ * keep the filtered environment and are left to the OS firewall.
+ */
+static char **service_env(char *const envp[]) {
+    char **out = env_without_preload(envp);
+    if (!out)
+        return NULL;
+
+    const char *netlock = getenv("OPENCODE_NETLOCK");
+    const char *shim = getenv("OPENCODE_SHIM");
+    if ((!netlock || !*netlock) && (!shim || !*shim))
+        return out;
+
+    size_t count = 0;
+    while (out[count])
+        count++;
+
+    char **grown = realloc(out, (count + 2) * sizeof(*grown));
+    if (!grown)
+        return out;
+
+    static char preload[4096];
+    if (netlock && *netlock && shim && *shim)
+        snprintf(preload, sizeof(preload), "LD_PRELOAD=%s %s", netlock, shim);
+    else if (netlock && *netlock)
+        snprintf(preload, sizeof(preload), "LD_PRELOAD=%s", netlock);
+    else
+        snprintf(preload, sizeof(preload), "LD_PRELOAD=%s", shim);
+
+    grown[count] = preload;
+    grown[count + 1] = NULL;
+    return grown;
+}
+
 typedef int (*exec_call)(const char *, char *const *, char *const *);
 typedef int (*spawn_call)(pid_t *, const char *,
                           const posix_spawn_file_actions_t *,
@@ -140,7 +176,7 @@ int execve(const char *path, char *const argv[], char *const envp[]) {
         return real_exec(path, argv, envp);
 
     log_event("patched service spawn");
-    char **clean_env = env_without_preload(envp);
+    char **clean_env = service_env(envp);
     int result = real_exec(path, replacement, clean_env ? clean_env : envp);
     free(replacement);
     free(clean_env);
@@ -157,7 +193,7 @@ int execvpe(const char *file, char *const argv[], char *const envp[]) {
         return real_exec(file, argv, envp);
 
     log_event("patched service spawn");
-    char **clean_env = env_without_preload(envp);
+    char **clean_env = service_env(envp);
     int result = real_exec(file, replacement, clean_env ? clean_env : envp);
     free(replacement);
     free(clean_env);
@@ -177,7 +213,7 @@ int posix_spawn(pid_t *pid, const char *path,
         return real_spawn(pid, path, file_actions, attrp, argv, envp);
 
     log_event("patched service spawn");
-    char **clean_env = env_without_preload(envp);
+    char **clean_env = service_env(envp);
     int result = real_spawn(pid, path, file_actions, attrp, replacement,
                             clean_env ? clean_env : envp);
     free(replacement);
@@ -198,7 +234,7 @@ int posix_spawnp(pid_t *pid, const char *file,
         return real_spawn(pid, file, file_actions, attrp, argv, envp);
 
     log_event("patched service spawn");
-    char **clean_env = env_without_preload(envp);
+    char **clean_env = service_env(envp);
     int result = real_spawn(pid, file, file_actions, attrp, replacement,
                             clean_env ? clean_env : envp);
     free(replacement);

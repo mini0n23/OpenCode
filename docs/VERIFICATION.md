@@ -16,6 +16,8 @@ ok   installer syntax
 ok   build script syntax
 ok   aarch64 shim checksum
 ok   x86_64 shim checksum
+ok   aarch64 netlock checksum
+ok   x86_64 netlock checksum
 ok   architecture mapping
 ok   asset URL
 ok   checksum URL
@@ -25,7 +27,12 @@ ok   launcher clears LD_PRELOAD
 ok   launcher disables autoupdate
 ok   launcher disables model fetch
 ok   launcher clears OTLP endpoint
+ok   launcher enables network guard
+ok   launcher has remote opt-out
+ok   launcher forces private config
 ok   manager uses Termux shebang
+ok   netlock blocks remote hostnames
+ok   netlock allows loopback
 ok   publish script syntax
 ok   local sidecar checksum
 ok   bad sidecar checksum is rejected
@@ -36,7 +43,7 @@ ok   integration: service starts through shim
 ok   integration: doctor
 ok   integration: uninstall
 
-32 passed, 0 failed, 0 skipped
+43 passed, 0 failed, 0 skipped
 ```
 
 `make check` also passes with `bash -n`, ShellCheck 0.11.0 and shfmt 3.11.0.
@@ -93,7 +100,7 @@ $ head -1 $PREFIX/bin/opencode-termux
 #!$PREFIX/bin/bash
 ```
 
-The release tarball `dist/opencode-termux-1.0.0.tar.gz` was extracted in the
+The release tarball `dist/opencode-termux-1.1.0.tar.gz` was extracted in the
 same Termux userland, and its `install.sh` produced the same result.
 
 ## Doctor
@@ -102,7 +109,7 @@ same Termux userland, and its `install.sh` produced the same result.
 $ opencode-termux doctor --offline
 opencode-termux doctor
 --------------------
-manager:  1.0.0
+manager:  1.1.0
 prefix:   $PREFIX
 arch:     x86_64
 
@@ -112,6 +119,8 @@ arch:     x86_64
  ok  glibc libraries
  ok  OpenCode binary
  ok  exec shim
+ ok  local-only network guard
+ ok  Remote network disabled by default
  ok  opencode launcher
  ok  opencode-termux manager
  ok  Installed version: v2.5.1
@@ -154,6 +163,37 @@ $PREFIX/glibc/lib/ld-linux-x86-64.so.2 \
 
 Without the rewrite, the loader would have been asked to execute a program
 named `serve` and would exit 127.
+
+## Local-only network guard
+
+The guard was tested directly on the host:
+
+```text
+$ LD_PRELOAD=netlock.so curl https://example.com
+curl: (6) Could not resolve host: example.com
+
+$ cat netlock.log
+netlock: active pid=...
+netlock: blocked resolve pid=... example.com
+
+$ LD_PRELOAD=netlock.so curl http://127.0.0.1:48080/
+200 OK
+```
+
+In the Termux userland, both the TUI process and the background service
+loaded the guard:
+
+```text
+netlock: active pid=185778
+netlock: active pid=185788
+
+execshim: attached pid=185778
+execshim: patched service spawn pid=185788
+execshim: attached pid=185788
+```
+
+The TUI still rendered and the service still listened on loopback. Remote
+provider access requires `OT_ALLOW_REMOTE=1`; it is off by default.
 
 ## aarch64 release asset
 

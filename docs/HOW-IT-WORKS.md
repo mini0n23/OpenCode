@@ -73,30 +73,56 @@ $PREFIX/bin/opencode                     generated launcher (POSIX sh)
 $PREFIX/bin/opencode-termux              manager CLI (bash)
 $PREFIX/libexec/opencode/opencode.bin    official binary, unmodified
 $PREFIX/libexec/opencode/execshim.so     exec/spawn shim
+$PREFIX/libexec/opencode/netlock.so      local-only network guard
 $PREFIX/var/lib/opencode-termux/version  installed version record
 $PREFIX/var/cache/opencode-termux        optional local archives
 $PREFIX/glibc/...                        shared Termux glibc runtime
 ~/.config/opencode                       normal OpenCode config
 ```
 
+## Local-only network guard
+
+`netlock.so` is loaded before OpenCode together with `execshim.so`. It
+interposes `connect`, `getaddrinfo`, `sendto` and `sendmsg`:
+
+- Unix sockets and loopback addresses are allowed;
+- non-loopback TCP connects are refused with `ENETUNREACH`;
+- non-loopback UDP sends are refused;
+- hostname resolution for anything other than loopback/localhost is refused
+  before a DNS request is made.
+
+The service self-spawn is a glibc process, so `execshim.so` adds the netlock
+and exec shim back into the service environment. Both the TUI process and the
+background service are covered.
+
+Set `OT_ALLOW_REMOTE=1` to start without the guard. That is required for a
+remote model provider and is an explicit trade-off.
+
+The guard covers the OpenCode process. Child tools that OpenCode spawns as
+Termux/bionic processes are outside a glibc preload; use an Android firewall
+or VPN for a system-wide guarantee.
+
 ## Privacy choices
 
 The generated launcher:
 
 - unsets `LD_PRELOAD`, `LD_LIBRARY_PATH` and `LD_AUDIT` before starting;
+- loads the local-only network guard by default;
 - unsets `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`, so
   OpenCode cannot export logs or traces to an OTLP collector;
 - sets `OPENCODE_DISABLE_AUTOUPDATE=1`;
 - sets `DO_NOT_TRACK=1`;
 - sets `OPENCODE_DISABLE_MODELS_FETCH=1` unless `OT_ALLOW_MODELS_FETCH=1` is
-  present in the environment.
+  present in the environment;
+- sets `OPENCODE_CONFIG_CONTENT` to disable sharing and updates when the user
+  has not supplied their own content.
 
 The manager itself has no telemetry, self-update, or account. It contacts the
 network only for an explicit `--download` and leaves `pkg` to Termux when
 dependencies are installed.
 
-OpenCode still talks to the model provider configured inside OpenCode. That is
-the intended function of the tool and is not controlled by this launcher.
+With the guard on, OpenCode can only use loopback. A remote model provider
+requires `OT_ALLOW_REMOTE=1`.
 
 ## Limits
 

@@ -101,7 +101,7 @@ Examples:
 The installable archive is built locally:
 
 ```bash
-dist/opencode-termux-1.0.0.tar.gz
+dist/opencode-termux-1.1.0.tar.gz
 dist/SHA256SUMS
 ```
 
@@ -109,14 +109,14 @@ It is gitignored and is not part of the repository history. To publish it as a
 release:
 
 ```bash
-gh release create v1.0.0 dist/* --title "v1.0.0" --generate-notes
+gh release create v1.1.0 dist/* --title "v1.1.0" --generate-notes
 ```
 
 Users can then download the tarball and install it with:
 
 ```bash
-tar -xzf opencode-termux-1.0.0.tar.gz
-cd opencode-termux-1.0.0
+tar -xzf opencode-termux-1.1.0.tar.gz
+cd opencode-termux-1.1.0
 bash install.sh --from /path/to/opencode-linux-arm64.tar.gz
 ```
 

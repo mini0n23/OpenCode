@@ -12,3 +12,5 @@
 # keep the prebuilt shims
 !shim/prebuilt/*/execshim.so
 !shim/prebuilt/*/execshim.so.sha256
+!shim/prebuilt/*/netlock.so
+!shim/prebuilt/*/netlock.so.sha256

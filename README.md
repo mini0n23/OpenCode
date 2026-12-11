@@ -33,8 +33,12 @@ This manager:
 - has **no self-update and no phone-home**;
 - contains **no personal repository, username or account**;
 - makes **no network requests of its own** unless you pass `--download`;
+- runs a **local-only network guard** for the OpenCode process by default:
+  non-loopback DNS, TCP and UDP are refused;
 - unsets OTLP exporter variables and disables OpenCode's autoupdate;
-- disables OpenCode's model-catalog fetch by default.
+- disables OpenCode's model-catalog fetch by default;
+- forces `share: disabled` and `update: disable` through
+  `OPENCODE_CONFIG_CONTENT` unless you set your own content.
 
 Network access happens only in these cases:
 
@@ -43,17 +47,23 @@ Network access happens only in these cases:
 | `opencode-termux install --download` | `api.github.com`, `github.com` | you pass the flag |
 | `opencode-termux update --check --download` | `api.github.com` | you pass the flags |
 | `pkg install ...` | Termux package mirrors | dependency install |
-| `opencode` itself | the model provider you configure | normal OpenCode use |
+| OpenCode process | loopback only | always, by default |
+| OpenCode process | remote providers | only with `OT_ALLOW_REMOTE=1` |
 
 If you want model-catalog fetching, start OpenCode with
-`OT_ALLOW_MODELS_FETCH=1` in the environment. Otherwise it stays disabled.
+`OT_ALLOW_MODELS_FETCH=1 OT_ALLOW_REMOTE=1`. The remote flag is required
+because the network guard also blocks the catalog host; otherwise it stays
+disabled.
 
-Your prompts, files and sessions are handled by OpenCode and by the provider
-you configure inside OpenCode. That is outside this launcher. If you need
-complete isolation, configure a local model provider and do not use remote
-providers.
+If you need a remote model provider, set `OT_ALLOW_REMOTE=1`. That disables
+the network guard and the provider will receive your prompts and context.
+For a local model, leave the guard on.
 
-Full audit and strict-mode instructions: [docs/PRIVACY.md](docs/PRIVACY.md).
+The guard covers the OpenCode process and its background service. Tools that
+OpenCode spawns as Termux/bionic child processes are outside its scope; a
+system-wide guarantee needs an Android firewall/VPN. See
+[docs/PRIVACY.md](docs/PRIVACY.md) for the exact boundary and strict-mode
+setup.
 
 ## Requirements
 
@@ -162,6 +172,14 @@ Uninstall options:
 --yes             do not ask for confirmation
 ```
 
+Runtime privacy switches:
+
+```text
+OT_ALLOW_REMOTE=1       allow remote model providers (disables the guard)
+OT_ALLOW_MODELS_FETCH=1 allow fetching the model catalog (also needs
+                        OT_ALLOW_REMOTE=1)
+```
+
 ## How it works
 
 ```text
@@ -171,10 +189,11 @@ Termux shell
        ├─ exports the official binary path and privacy settings
        └─ execs $PREFIX/glibc/lib/ld-linux-*.so.1
             └─ $PREFIX/libexec/opencode/opencode.bin
-                 └─ LD_PRELOAD=$PREFIX/libexec/opencode/execshim.so
+                 └─ LD_PRELOAD=netlock.so execshim.so
 
 Service self-spawn:
   loader "serve" ...  ->  loader opencode.bin "serve" ...  (shim rewrite)
+  the service receives the same netlock + execshim preload
 ```
 
 The binary is stored byte-for-byte as published. Do not `patchelf`, strip, or
@@ -216,6 +235,18 @@ OpenCode uses a fixed local port by default. If another service owns it:
 opencode service set port 4096
 opencode service start
 ```
+
+**Remote provider cannot connect**
+
+The default network guard allows only loopback. If you intentionally use a
+remote provider:
+
+```bash
+OT_ALLOW_REMOTE=1 opencode
+```
+
+That disables the guard for the process; the provider will receive your
+prompts and context. For a local model, keep the default.
 
 **TLS or DNS errors**
 

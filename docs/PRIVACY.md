@@ -13,11 +13,17 @@ tests — contains:
 
 The generated launcher also:
 
+- loads a **local-only network guard** (`netlock.so`) into the OpenCode
+  process and its background service by default. Non-loopback DNS, TCP and
+  UDP are refused;
 - unsets `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`;
 - sets `OPENCODE_DISABLE_AUTOUPDATE=1`;
 - sets `DO_NOT_TRACK=1`;
 - sets `OPENCODE_DISABLE_MODELS_FETCH=1` unless `OT_ALLOW_MODELS_FETCH=1`
-  is present in the environment.
+  is present in the environment;
+- sets `OPENCODE_CONFIG_CONTENT` to `{"share":"disabled","update":"disable"}`
+  when you have not set your own content, so session sharing and updates are
+  disabled by default.
 
 ## What OpenCode itself can do
 
@@ -26,14 +32,15 @@ these network paths:
 
 | Endpoint / feature | When it is used | Default in this launcher |
 |---|---|---|
-| Model provider API | when you send a prompt or connect a provider | your choice; required for remote models |
+| Any non-loopback DNS/TCP/UDP from the OpenCode process | any remote feature | **blocked by netlock.so** |
+| Model provider API | when you send a prompt or connect a provider | blocked unless `OT_ALLOW_REMOTE=1` |
 | `models.opencode.ai` model catalog | when model fetching is enabled | disabled |
 | `opencode.ai/update/...` | updater | disabled |
-| `opencode.ai/console`, auth and MCP OAuth URLs | console/auth/MCP sign-in actions | only if you run those actions |
-| `api.github.com` / `github.com` | GitHub Copilot provider, GitHub integration, plugin install | only if you configure/use them |
-| npm registry / Git remotes | package plugins | only if you install plugins |
-| configured MCP servers | MCP tools | only if you configure them |
-| session sharing | when `share` is `manual`/`auto` and you share | depends on your config |
+| `opencode.ai/console`, auth and MCP OAuth URLs | console/auth/MCP sign-in actions | only if you run those actions with remote enabled |
+| `api.github.com` / `github.com` | GitHub Copilot provider, GitHub integration, plugin install | only if you configure/use them with remote enabled |
+| npm registry / Git remotes | package plugins | only if you install plugins with remote enabled |
+| configured MCP servers | MCP tools | only if you configure them with remote enabled |
+| session sharing | when `share` is `manual`/`auto` and you share | forced `disabled` by default |
 | OTLP collector | when an OTLP endpoint is set | unset by the launcher |
 
 The CLI does not enable an OTLP exporter unless an endpoint is configured.
@@ -59,9 +66,10 @@ For the strongest practical separation:
    configure OpenCode to use `http://127.0.0.1:<port>`.
 2. Do not configure remote providers, plugins, MCP servers or GitHub
    integration.
-3. Set `share` to `disabled` in `~/.config/opencode/opencode.json`.
-4. Block Termux's network at the Android/VPN/firewall level. A wrapper cannot
-   enforce this by itself.
+3. Keep the default guard on. Do not set `OT_ALLOW_REMOTE=1`.
+4. Block Termux's network at the Android/VPN/firewall level. The preload guard
+   covers the OpenCode process and service; an OS firewall also covers child
+   tools such as shell commands, git and MCP servers.
 5. Install fully offline:
 
    ```bash
@@ -69,13 +77,24 @@ For the strongest practical separation:
        --no-deps --no-ripgrep
    ```
 
-With those steps, the only network traffic is loopback to your local model.
-That is an operating-system/firewall guarantee, not a promise from this
-codebase.
+With those steps, the OpenCode process can only use loopback, and the OS
+firewall closes the remaining child-tool path.
+
+## Remote providers
+
+If you intentionally use a remote model provider, start OpenCode with:
+
+```bash
+OT_ALLOW_REMOTE=1 opencode
+```
+
+This disables `netlock.so` for that process. The provider will receive your
+prompts and context. That is a deliberate trade-off, not a leak from the
+launcher.
 
 ## Bottom line
 
-For the code I wrote: **yes, it is clean and does not leak.** For the entire
-OpenCode + Android + AI-platform stack: **I cannot give an absolute green
-light.** The honest guarantee is limited to the launcher and manager, plus the
-specific OpenCode settings listed above.
+For the OpenCode process: **yes, it is now guarded local-only by default.**
+For the entire OpenCode + Android + AI-platform stack: **the last step is an
+OS firewall for child tools and the platform itself.** I cannot honestly
+certify the operating system or the AI platform from inside this repository.
