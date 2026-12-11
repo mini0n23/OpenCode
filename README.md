@@ -258,6 +258,17 @@ opencode-termux uninstall --purge
 The shared glibc runtime and ripgrep are left installed because other tools
 may use them.
 
+## Hosting
+
+See [docs/PUBLISHING.md](docs/PUBLISHING.md). The optional helper:
+
+```bash
+./scripts/publish.sh <account>/<repository>
+```
+
+defaults to a **private** repository, uses the account you pass as an
+argument, runs the tests first, and never hardcodes your identity.
+
 ## Development
 
 ```bash

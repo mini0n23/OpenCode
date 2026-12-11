@@ -9,8 +9,9 @@ check:
 	bash -n install.sh
 	bash -n tests/run.sh
 	bash -n shim/build.sh
+	bash -n scripts/publish.sh
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck -x bin/opencode-termux install.sh tests/run.sh shim/build.sh; \
+		shellcheck -x bin/opencode-termux install.sh tests/run.sh shim/build.sh scripts/publish.sh; \
 	else \
 		echo "shellcheck not installed; skipping"; \
 	fi

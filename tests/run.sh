@@ -41,6 +41,7 @@ trap 'rm -rf "$TMP"' EXIT
 check "manager syntax" bash -n "$ROOT/bin/opencode-termux"
 check "installer syntax" bash -n "$ROOT/install.sh"
 check "build script syntax" bash -n "$ROOT/shim/build.sh"
+check "publish script syntax" bash -n "$ROOT/scripts/publish.sh"
 check "shim source present" test -f "$ROOT/shim/execshim.c"
 check "aarch64 shim present" test -f "$ROOT/shim/prebuilt/aarch64/execshim.so"
 check "x86_64 shim present" test -f "$ROOT/shim/prebuilt/x86_64/execshim.so"

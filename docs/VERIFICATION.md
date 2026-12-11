@@ -26,6 +26,7 @@ ok   launcher disables autoupdate
 ok   launcher disables model fetch
 ok   launcher clears OTLP endpoint
 ok   manager uses Termux shebang
+ok   publish script syntax
 ok   local sidecar checksum
 ok   bad sidecar checksum is rejected
 ok   install from versioned tarball
@@ -35,7 +36,7 @@ ok   integration: service starts through shim
 ok   integration: doctor
 ok   integration: uninstall
 
-31 passed, 0 failed, 0 skipped
+32 passed, 0 failed, 0 skipped
 ```
 
 `make check` also passes with `bash -n`, ShellCheck 0.11.0 and shfmt 3.11.0.
