@@ -53,6 +53,8 @@ you configure inside OpenCode. That is outside this launcher. If you need
 complete isolation, configure a local model provider and do not use remote
 providers.
 
+Full audit and strict-mode instructions: [docs/PRIVACY.md](docs/PRIVACY.md).
+
 ## Requirements
 
 | | |
