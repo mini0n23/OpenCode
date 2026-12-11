@@ -1,0 +1,1059 @@
+#!/usr/bin/env bash
+# opencode-termux - run the official OpenCode binary on Termux.
+#
+# Local-first by design:
+#   - no telemetry, no analytics, no self-update, no phone-home;
+#   - the network is used only when you pass --download (and by pkg when
+#     dependencies are installed);
+#   - no personal repository or account is referenced anywhere.
+#
+# SPDX-License-Identifier: MIT
+
+APP_VERSION="1.0.0"
+UPSTREAM_REPO="anomalyco/opencode"
+
+# ---------------------------------------------------------------------------
+# output
+# ---------------------------------------------------------------------------
+
+if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+    C_RESET=$'\033[0m'
+    C_DIM=$'\033[2m'
+    C_RED=$'\033[31m'
+    C_GREEN=$'\033[32m'
+    C_YELLOW=$'\033[33m'
+    C_ORANGE=$'\033[38;5;214m'
+    C_BOLD=$'\033[1m'
+else
+    C_RESET="" C_DIM="" C_RED="" C_GREEN="" C_YELLOW="" C_ORANGE="" C_BOLD=""
+fi
+
+log() { printf '%s\n' "$*" >&2; }
+info() { printf '%s==>%s %s\n' "$C_ORANGE" "$C_RESET" "$*" >&2; }
+ok() { printf '%s ok %s %s\n' "$C_GREEN" "$C_RESET" "$*" >&2; }
+warn() { printf '%swarn%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+err() { printf '%serr %s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
+
+die() {
+    err "$*"
+    exit 1
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+run_timeout() {
+    local seconds="$1"
+    shift
+    if have timeout; then
+        timeout "$seconds" "$@"
+    else
+        "$@"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# paths and environment
+# ---------------------------------------------------------------------------
+
+detect() {
+    OT_PREFIX="${OT_PREFIX:-${PREFIX:-/data/data/com.termux/files/usr}}"
+    OT_HOME="${OT_HOME:-${HOME:-/data/data/com.termux/files/home}}"
+    OT_ARCH="${OT_ARCH:-$(uname -m)}"
+
+    case "$OT_ARCH" in
+        aarch64 | arm64)
+            OT_ARCH="aarch64"
+            OT_RELEASE_ARCH="arm64"
+            OT_LOADER_NAME="ld-linux-aarch64.so.1"
+            ;;
+        x86_64 | amd64)
+            OT_ARCH="x86_64"
+            OT_RELEASE_ARCH="x64"
+            OT_LOADER_NAME="ld-linux-x86-64.so.2"
+            ;;
+        *)
+            OT_RELEASE_ARCH=""
+            OT_LOADER_NAME=""
+            ;;
+    esac
+
+    OT_GLIBC_DIR="${OT_GLIBC_DIR:-$OT_PREFIX/glibc}"
+    OT_LOADER="${OT_LOADER:-$OT_GLIBC_DIR/lib/$OT_LOADER_NAME}"
+    OT_LIBEXEC="${OT_LIBEXEC:-$OT_PREFIX/libexec/opencode}"
+    OT_STATE="${OT_STATE:-$OT_PREFIX/var/lib/opencode-termux}"
+    OT_CACHE="${OT_CACHE:-$OT_PREFIX/var/cache/opencode-termux}"
+    OT_BIN="$OT_LIBEXEC/opencode.bin"
+    OT_SHIM="$OT_LIBEXEC/execshim.so"
+    OT_LAUNCHER="$OT_PREFIX/bin/opencode"
+    OT_MANAGER="$OT_PREFIX/bin/opencode-termux"
+    OT_VERSION_FILE="$OT_STATE/version"
+    OT_ASSET="opencode-linux-$OT_RELEASE_ARCH.tar.gz"
+
+    OT_SELF="${OT_SELF:-${BASH_SOURCE[0]:-$0}}"
+    if [[ -f "$OT_SELF" ]]; then
+        OT_SELF="$(cd "$(dirname "$OT_SELF")" && pwd)/$(basename "$OT_SELF")"
+        local parent
+        parent="$(cd "$(dirname "$OT_SELF")/.." && pwd)"
+        if [[ -d "$parent/shim/prebuilt" ]]; then
+            OT_REPO_ROOT="$parent"
+        else
+            OT_REPO_ROOT="${OT_REPO_ROOT:-}"
+        fi
+    else
+        OT_REPO_ROOT="${OT_REPO_ROOT:-}"
+    fi
+}
+
+is_termux() {
+    [[ "${OT_ASSUME_TERMUX:-0}" == "1" ]] && return 0
+    [[ -n "${TERMUX_VERSION:-}" ]] && return 0
+    [[ -d /data/data/com.termux/files/usr &&
+        "$OT_PREFIX" == "/data/data/com.termux/files/usr" ]]
+}
+
+require_termux() {
+    is_termux || die "This command must run inside Termux on Android."
+}
+
+require_arch() {
+    [[ -n "$OT_RELEASE_ARCH" ]] ||
+        die "Unsupported architecture: $OT_ARCH (aarch64 or x86_64 required)"
+}
+
+installed_version() {
+    if [[ -f "$OT_VERSION_FILE" ]]; then
+        tr -d '[:space:]' <"$OT_VERSION_FILE"
+    fi
+}
+
+version_newer() {
+    # true when $1 is newer than $2
+    [[ "$1" != "$2" ]] &&
+        [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" == "$1" ]]
+}
+
+# ---------------------------------------------------------------------------
+# Termux packages and glibc
+# ---------------------------------------------------------------------------
+
+pkg_install() {
+    have pkg || die "The Termux 'pkg' command was not found."
+    info "Installing Termux packages: $*"
+    pkg install -y "$@" || die "pkg install failed: $*"
+}
+
+ensure_glibc() {
+    if [[ -x "$OT_LOADER" && -f "$OT_GLIBC_DIR/lib/libc.so.6" ]]; then
+        ok "Termux glibc runtime found"
+        return 0
+    fi
+
+    if [[ "${OT_NO_DEPS:-0}" == "1" ]]; then
+        die "glibc is missing. Run: pkg install glibc-repo glibc"
+    fi
+
+    info "Installing the Termux glibc runtime (about 80 MB)"
+    pkg_install glibc-repo
+    # The glibc repository is new, so refresh the package lists once.
+    pkg update >/dev/null 2>&1 || true
+    pkg_install glibc
+
+    [[ -x "$OT_LOADER" ]] ||
+        die "glibc loader not found at $OT_LOADER after install"
+    [[ -f "$OT_GLIBC_DIR/lib/libc.so.6" ]] ||
+        die "glibc libraries not found in $OT_GLIBC_DIR/lib"
+    ok "Termux glibc runtime installed"
+}
+
+ensure_tools() {
+    local required=() optional=()
+
+    have tar || required+=(tar)
+    have sha256sum || required+=(coreutils)
+    if [[ "${OT_ALLOW_DOWNLOAD:-0}" == "1" ]] && ! have curl; then
+        required+=(curl)
+    fi
+    if [[ "${OT_NO_RIPGREP:-0}" != "1" ]] && ! have rg; then
+        optional+=(ripgrep)
+    fi
+    if [[ ! -f "$OT_PREFIX/etc/tls/cert.pem" ]]; then
+        optional+=(ca-certificates)
+    fi
+
+    if ((${#required[@]} > 0)); then
+        if [[ "${OT_NO_DEPS:-0}" == "1" ]]; then
+            die "Missing required Termux packages: ${required[*]} (rerun without --no-deps)"
+        fi
+        pkg_install "${required[@]}"
+    fi
+
+    if ((${#optional[@]} > 0)); then
+        if [[ "${OT_NO_DEPS:-0}" == "1" ]]; then
+            warn "Skipping optional packages: ${optional[*]}"
+        else
+            pkg_install "${optional[@]}"
+        fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# exec shim
+# ---------------------------------------------------------------------------
+
+shim_source() {
+    if [[ -n "${OT_SHIM_FILE:-}" ]]; then
+        printf '%s\n' "$OT_SHIM_FILE"
+        return 0
+    fi
+    if [[ -n "$OT_REPO_ROOT" &&
+        -f "$OT_REPO_ROOT/shim/prebuilt/$OT_ARCH/execshim.so" ]]; then
+        printf '%s\n' "$OT_REPO_ROOT/shim/prebuilt/$OT_ARCH/execshim.so"
+        return 0
+    fi
+    return 1
+}
+
+verify_sidecar() {
+    local file="$1" sidecar="$1.sha256" expected actual
+    [[ -f "$sidecar" ]] || return 0
+    expected="$(awk '{print $1; exit}' "$sidecar")"
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+    [[ -n "$expected" && "$expected" == "$actual" ]] ||
+        die "Checksum mismatch: $file"
+}
+
+install_shim() {
+    if [[ "${OT_FORCE:-0}" != "1" &&
+        -f "$OT_SHIM" &&
+        "$(head -c 4 "$OT_SHIM")" == $'\x7fELF' ]]; then
+        ok "Existing exec shim kept"
+        return 0
+    fi
+
+    local source
+    source="$(shim_source)" ||
+        die "No exec shim for $OT_ARCH. Run from the project checkout or set OT_SHIM_FILE."
+    [[ -f "$source" ]] || die "Exec shim not found: $source"
+    [[ "$(head -c 4 "$source")" == $'\x7fELF' ]] ||
+        die "Exec shim is not an ELF file: $source"
+    verify_sidecar "$source"
+
+    mkdir -p "$OT_LIBEXEC"
+    install -m 755 "$source" "$OT_SHIM" ||
+        die "Could not install the exec shim"
+    ok "Exec shim installed"
+}
+
+# ---------------------------------------------------------------------------
+# OpenCode binary
+# ---------------------------------------------------------------------------
+
+binary_version() {
+    local binary="$1" output
+    output="$(run_timeout 90 "$OT_LOADER" \
+        --library-path "$OT_GLIBC_DIR/lib" \
+        "$binary" --version 2>/dev/null)" || return 1
+    printf '%s\n' "$output" | awk '{print $NF}' | sed 's/^v//'
+}
+
+install_binary_from() {
+    local source="$1"
+    local unpack="" binary="" version=""
+
+    case "$source" in
+        *.tar.gz | *.tar.gz.* | *.tgz | *.tgz.*)
+            unpack="$OT_CACHE/unpack.$$"
+            rm -rf "$unpack"
+            mkdir -p "$unpack"
+            tar -xzf "$source" -C "$unpack" ||
+                die "Could not extract $source"
+            binary="$(find "$unpack" -maxdepth 3 -type f \
+                \( -name opencode -o -name opencode.bin \) -print -quit)"
+            ;;
+        *)
+            binary="$source"
+            ;;
+    esac
+
+    [[ -n "$binary" && -f "$binary" ]] ||
+        die "No opencode binary found in $source"
+    [[ "$(head -c 4 "$binary")" == $'\x7fELF' ]] ||
+        die "Not an ELF binary: $binary"
+
+    if [[ -n "${OT_TARGET_VERSION:-}" ]]; then
+        version="$OT_TARGET_VERSION"
+    else
+        version="$(binary_version "$binary" || true)"
+    fi
+    [[ -n "$version" ]] ||
+        die "Could not read the OpenCode version; pass --version <v>"
+
+    mkdir -p "$OT_LIBEXEC" "$OT_STATE"
+    chmod 755 "$binary" || die "Could not make $binary executable"
+    rm -f "$OT_BIN.new"
+
+    # Keep a rollback copy without duplicating a 260 MB binary.
+    if [[ -f "$OT_BIN" ]]; then
+        ln -f "$OT_BIN" "$OT_BIN.bak" 2>/dev/null ||
+            cp -f "$OT_BIN" "$OT_BIN.bak" 2>/dev/null || true
+    fi
+
+    if [[ -n "$unpack" && "$binary" == "$unpack"/* ]]; then
+        mv -f "$binary" "$OT_BIN.new" ||
+            die "Could not install the OpenCode binary"
+    else
+        install -m 755 "$binary" "$OT_BIN.new" ||
+            die "Could not install the OpenCode binary"
+    fi
+    mv -f "$OT_BIN.new" "$OT_BIN"
+    printf '%s\n' "$version" >"$OT_VERSION_FILE"
+    if [[ -n "$unpack" ]]; then
+        rm -rf "$unpack"
+    fi
+    ok "OpenCode v$version installed"
+}
+
+verify_local_source() {
+    local file="$1"
+    local sidecar="$1.sha256"
+    local sums expected actual
+
+    if [[ -f "$sidecar" ]]; then
+        expected="$(awk '{print $1; exit}' "$sidecar")"
+        actual="$(sha256sum "$file" | awk '{print $1}')"
+        [[ -n "$expected" && "$expected" == "$actual" ]] ||
+            die "Checksum mismatch: $file"
+        ok "Local checksum verified"
+        return 0
+    fi
+
+    sums="$(dirname "$file")/SHA256SUMS"
+    if [[ -f "$sums" ]]; then
+        expected="$(awk -v name="$(basename "$file")" \
+            '$2 == name || $2 == "*" name { print $1; exit }' "$sums")"
+        if [[ -n "$expected" ]]; then
+            actual="$(sha256sum "$file" | awk '{print $1}')"
+            [[ "$expected" == "$actual" ]] ||
+                die "Checksum mismatch: $file"
+            ok "Local checksum verified"
+            return 0
+        fi
+    fi
+
+    warn "No checksum file found for local source; installing without verification"
+}
+
+asset_url() {
+    printf 'https://github.com/%s/releases/download/v%s/%s\n' \
+        "$UPSTREAM_REPO" "$1" "$OT_ASSET"
+}
+
+sums_url() {
+    printf 'https://github.com/%s/releases/download/v%s/SHA256SUMS\n' \
+        "$UPSTREAM_REPO" "$1"
+}
+
+latest_version() {
+    local json
+    have curl || die "curl is required for --download"
+    json="$(curl -fsSL --connect-timeout 20 --retry 2 \
+        "https://api.github.com/repos/$UPSTREAM_REPO/releases/latest")" ||
+        die "Could not reach the OpenCode release API"
+    printf '%s\n' "$json" |
+        sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' |
+        head -n 1
+}
+
+download_release() {
+    local version="${OT_TARGET_VERSION:-}"
+    local sums tarball expected actual
+
+    have curl || die "curl is required for --download"
+    if [[ -z "$version" ]]; then
+        info "Network: asking api.github.com for the latest OpenCode release"
+        version="$(latest_version)"
+        [[ -n "$version" ]] ||
+            die "Could not determine the latest OpenCode version"
+    fi
+
+    mkdir -p "$OT_CACHE"
+    sums="$OT_CACHE/SHA256SUMS.$version"
+    tarball="$OT_CACHE/$OT_ASSET.$version"
+
+    info "Network: downloading OpenCode v$version metadata from github.com"
+    curl -fsSL --connect-timeout 20 --retry 2 \
+        -o "$sums" "$(sums_url "$version")" ||
+        die "Could not download SHA256SUMS"
+
+    expected="$(awk -v name="$OT_ASSET" \
+        '$2 == name || $2 == "*" name { print $1; exit }' "$sums")"
+    [[ -n "$expected" ]] || die "No checksum for $OT_ASSET"
+
+    if [[ -f "$tarball" &&
+        "$(sha256sum "$tarball" | awk '{print $1}')" == "$expected" ]]; then
+        ok "Using cached OpenCode v$version archive"
+    else
+        info "Network: downloading $OT_ASSET (about 130 MB)"
+        curl -fL --connect-timeout 20 --retry 2 \
+            -o "$tarball" "$(asset_url "$version")" ||
+            die "Could not download $OT_ASSET"
+    fi
+
+    actual="$(sha256sum "$tarball" | awk '{print $1}')"
+    if [[ "$actual" != "$expected" ]]; then
+        rm -f "$tarball"
+        die "Checksum mismatch for $OT_ASSET"
+    fi
+    ok "SHA-256 verified"
+    printf '%s\n' "$tarball"
+}
+
+# ---------------------------------------------------------------------------
+# installed files
+# ---------------------------------------------------------------------------
+
+write_launcher() {
+    mkdir -p "$OT_PREFIX/bin"
+    cat >"$OT_LAUNCHER" <<EOF
+#!$OT_PREFIX/bin/sh
+# Generated locally by opencode-termux $APP_VERSION.
+OT_PREFIX='$OT_PREFIX'
+OT_GLIBC='$OT_GLIBC_DIR'
+OT_LOADER='$OT_LOADER'
+OT_BIN='$OT_BIN'
+OT_SHIM='$OT_SHIM'
+
+case "\${1:-}" in
+    upgrade|update)
+        shift
+        exec "\$OT_PREFIX/bin/opencode-termux" update "\$@"
+        ;;
+    uninstall)
+        shift
+        exec "\$OT_PREFIX/bin/opencode-termux" uninstall "\$@"
+        ;;
+esac
+
+unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS
+export OPENCODE_BIN="\$OT_BIN"
+export OPENCODE_DISABLE_AUTOUPDATE=1
+export DO_NOT_TRACK=1
+if [ "\${OT_ALLOW_MODELS_FETCH:-0}" != "1" ]; then
+    export OPENCODE_DISABLE_MODELS_FETCH=1
+fi
+if [ -x "\$OT_PREFIX/bin/rg" ]; then
+    export OPENCODE_RIPGREP_PATH="\$OT_PREFIX/bin/rg"
+fi
+for cert in "\$OT_PREFIX/etc/tls/cert.pem" "\$OT_GLIBC/etc/ssl/certs/ca-certificates.crt"; do
+    if [ -f "\$cert" ]; then
+        export SSL_CERT_FILE="\$cert"
+        export NODE_EXTRA_CA_CERTS="\$cert"
+        break
+    fi
+done
+if [ -f "\$OT_SHIM" ]; then
+    export LD_PRELOAD="\$OT_SHIM"
+fi
+exec "\$OT_LOADER" --library-path "\$OT_GLIBC/lib" "\$OT_BIN" "\$@"
+EOF
+    chmod 755 "$OT_LAUNCHER" ||
+        die "Could not make $OT_LAUNCHER executable"
+    ok "Launcher written to $OT_LAUNCHER"
+}
+
+install_manager_from() {
+    local source="$1" destination="$2" temporary="$2.new.$$"
+    {
+        printf '#!%s/bin/bash\n' "$OT_PREFIX"
+        tail -n +2 "$source"
+    } >"$temporary" || {
+        rm -f "$temporary"
+        return 1
+    }
+    chmod 755 "$temporary" || {
+        rm -f "$temporary"
+        return 1
+    }
+    mv -f "$temporary" "$destination" || {
+        rm -f "$temporary"
+        return 1
+    }
+}
+
+install_manager() {
+    mkdir -p "$OT_PREFIX/bin"
+    if [[ -f "$OT_SELF" && "$OT_SELF" != "$OT_MANAGER" ]]; then
+        install_manager_from "$OT_SELF" "$OT_MANAGER" ||
+            die "Could not install $OT_MANAGER"
+    elif [[ ! -f "$OT_MANAGER" ]]; then
+        die "Run this command from the project checkout."
+    fi
+    ok "Manager installed at $OT_MANAGER"
+}
+
+rollback_binary() {
+    if [[ -f "$OT_BIN.bak" ]]; then
+        mv -f "$OT_BIN.bak" "$OT_BIN"
+        warn "Restored the previous OpenCode binary"
+    else
+        rm -f "$OT_BIN"
+    fi
+}
+
+verify_install() {
+    local expected="$1" output
+    [[ -x "$OT_LAUNCHER" ]] || {
+        err "Launcher is missing"
+        return 1
+    }
+    [[ -f "$OT_BIN" ]] || {
+        err "OpenCode binary is missing"
+        return 1
+    }
+    output="$(run_timeout 90 "$OT_LAUNCHER" --version 2>&1)" || {
+        err "OpenCode did not start:"
+        printf '%s\n' "$output" >&2
+        return 1
+    }
+    if [[ -n "$expected" && "$output" != *"$expected"* ]]; then
+        err "Version check failed (expected $expected, got: $output)"
+        return 1
+    fi
+    ok "Launch check: $output"
+}
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+
+usage() {
+    cat <<EOF
+opencode-termux $APP_VERSION - run OpenCode on Termux
+
+Usage:
+  opencode-termux <command> [options]
+
+Commands:
+  install       Install or replace OpenCode
+  update        Install a newer OpenCode release
+  doctor        Check the installation
+  version       Show manager and OpenCode versions
+  path          Print installation paths
+  run [args]    Run OpenCode, passing arguments through
+  uninstall     Remove OpenCode
+  help          Show this help
+
+Install/update options:
+  --from <file>       Install from a local tarball or binary (offline)
+  --download          Allow the manager to download the official release
+  --version <v>       Use a specific OpenCode version
+  --force             Reinstall files that are already present
+  --no-deps           Do not install Termux packages
+  --no-ripgrep        Do not install ripgrep
+  --no-verify         Skip the final launch check
+
+Update options:
+  --check             Only check for a newer release (needs --download)
+
+Doctor options:
+  --online            Check GitHub reachability (contacts github.com)
+  --offline           Skip network checks (default)
+
+Uninstall options:
+  --purge             Also remove config, sessions and caches
+  --yes               Do not ask for confirmation
+
+Environment:
+  OT_PREFIX           Termux prefix (default: \$PREFIX)
+  OT_HOME             Home directory (default: \$HOME)
+  OT_ALLOW_DOWNLOAD   Set to 1 to allow downloads instead of --download
+  OT_OPENCODE_SOURCE  Default local tarball or binary for install
+  OT_SHIM_FILE        Override the exec shim path
+  OT_ALLOW_MODELS_FETCH
+                      Set to 1 in the launcher environment to let OpenCode
+                      fetch its model catalog from models.dev
+
+Privacy:
+  Without --download this manager makes no network requests of its own.
+  It sends no telemetry and stores no identity information.
+EOF
+}
+
+parse_install_options() {
+    OT_FROM="${OT_OPENCODE_SOURCE:-}"
+    OT_ALLOW_DOWNLOAD="${OT_ALLOW_DOWNLOAD:-0}"
+    OT_TARGET_VERSION=""
+    OT_FORCE=0
+    OT_NO_DEPS=0
+    OT_NO_RIPGREP=0
+    OT_NO_VERIFY=0
+
+    while (($# > 0)); do
+        case "$1" in
+            --from)
+                OT_FROM="${2:-}"
+                [[ -n "$OT_FROM" ]] || die "--from needs a file"
+                shift 2
+                ;;
+            --from=*)
+                OT_FROM="${1#*=}"
+                shift
+                ;;
+            --download)
+                OT_ALLOW_DOWNLOAD=1
+                shift
+                ;;
+            --version)
+                OT_TARGET_VERSION="${2:-}"
+                [[ -n "$OT_TARGET_VERSION" ]] || die "--version needs a value"
+                OT_TARGET_VERSION="${OT_TARGET_VERSION#v}"
+                shift 2
+                ;;
+            --version=*)
+                OT_TARGET_VERSION="${1#*=}"
+                OT_TARGET_VERSION="${OT_TARGET_VERSION#v}"
+                shift
+                ;;
+            --force)
+                OT_FORCE=1
+                shift
+                ;;
+            --no-deps)
+                OT_NO_DEPS=1
+                shift
+                ;;
+            --no-ripgrep)
+                OT_NO_RIPGREP=1
+                shift
+                ;;
+            --no-verify)
+                OT_NO_VERIFY=1
+                shift
+                ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            *)
+                die "Unknown install option: $1"
+                ;;
+        esac
+    done
+
+    if [[ -n "$OT_FROM" && "$OT_ALLOW_DOWNLOAD" == "1" ]]; then
+        die "Use either --from or --download, not both."
+    fi
+}
+
+cmd_install() {
+    parse_install_options "$@"
+    require_termux
+    detect
+    require_arch
+
+    log "${C_BOLD}opencode-termux${C_RESET} ${C_DIM}v$APP_VERSION${C_RESET}"
+    log ""
+
+    ensure_glibc
+    ensure_tools
+    install_shim
+
+    local source="${OT_FROM:-}"
+    local current
+    current="$(installed_version)"
+
+    if [[ -n "$source" ]]; then
+        [[ -f "$source" ]] || die "Local source not found: $source"
+        info "Installing from local source: $source"
+        verify_local_source "$source"
+        install_binary_from "$source"
+    elif [[ "$OT_ALLOW_DOWNLOAD" == "1" ]]; then
+        local tarball
+        tarball="$(download_release)" || die "Download failed"
+        install_binary_from "$tarball"
+    elif [[ -n "$current" && "$OT_FORCE" != "1" ]]; then
+        ok "OpenCode v$current is already installed"
+        log "  Replace it:   opencode-termux install --from <tarball|binary>"
+        log "  Download:     opencode-termux install --download"
+    else
+        err "Offline mode: no OpenCode archive was supplied."
+        log ""
+        log "Download the official release once on a trusted machine:"
+        log "  https://github.com/$UPSTREAM_REPO/releases"
+        log ""
+        log "Then copy it to Termux and run:"
+        log "  opencode-termux install --from /path/to/$OT_ASSET"
+        log ""
+        log "Or allow this command to download it:"
+        log "  opencode-termux install --download"
+        exit 1
+    fi
+
+    install_manager
+    write_launcher
+    mkdir -p "$OT_STATE"
+
+    if [[ "$OT_NO_VERIFY" != "1" ]]; then
+        local expected
+        expected="$(installed_version)"
+        if ! verify_install "$expected"; then
+            rollback_binary
+            rm -f "$OT_VERSION_FILE"
+            die "Installation failed. Run 'opencode-termux doctor' for details."
+        fi
+    fi
+
+    log ""
+    ok "OpenCode is ready"
+    log ""
+    log "  Start it:   ${C_BOLD}opencode${C_RESET}"
+    log "  Diagnose:   ${C_BOLD}opencode-termux doctor${C_RESET}"
+    log ""
+    log "${C_DIM}Config: ~/.config/opencode${C_RESET}"
+}
+
+cmd_update() {
+    local check=0
+    local allow_download="${OT_ALLOW_DOWNLOAD:-0}"
+    local passthrough=()
+
+    while (($# > 0)); do
+        case "$1" in
+            --check)
+                check=1
+                shift
+                ;;
+            --download)
+                allow_download=1
+                passthrough+=(--download)
+                shift
+                ;;
+            --from)
+                passthrough+=(--from "${2:-}")
+                shift 2
+                ;;
+            --from=* | --version=* | --force | --no-deps | --no-ripgrep | --no-verify)
+                passthrough+=("$1")
+                shift
+                ;;
+            --version)
+                passthrough+=(--version "${2:-}")
+                shift 2
+                ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            *)
+                die "Unknown update option: $1"
+                ;;
+        esac
+    done
+
+    if [[ "$check" == "1" ]]; then
+        require_termux
+        detect
+        require_arch
+        local current latest
+        current="$(installed_version)"
+
+        if [[ "$allow_download" != "1" ]]; then
+            if [[ -n "$current" ]]; then
+                log "Offline mode: installed OpenCode v$current."
+            else
+                log "Offline mode: OpenCode is not installed."
+            fi
+            log "Pass --download to query the official release API."
+            return 0
+        fi
+
+        latest="$(latest_version)"
+        [[ -n "$latest" ]] || die "Could not determine the latest version"
+        if [[ -z "$current" ]]; then
+            log "OpenCode is not installed (latest: v$latest)"
+        elif [[ "$current" == "$latest" ]]; then
+            log "OpenCode is up to date (v$current)"
+        elif version_newer "$latest" "$current"; then
+            log "Update available: v$current -> v$latest"
+            log "Run: opencode-termux update --download"
+        else
+            log "Installed v$current is newer than the latest release v$latest"
+        fi
+        return 0
+    fi
+
+    cmd_install "${passthrough[@]}"
+}
+
+cmd_doctor() {
+    local online=0 failures=0 warnings=0
+    while (($# > 0)); do
+        case "$1" in
+            --online)
+                online=1
+                shift
+                ;;
+            --offline)
+                online=0
+                shift
+                ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            *)
+                die "Unknown doctor option: $1"
+                ;;
+        esac
+    done
+
+    require_termux
+    detect
+
+    doctor_ok() { ok "$*"; }
+    doctor_warn() {
+        warnings=$((warnings + 1))
+        warn "$*"
+    }
+    doctor_fail() {
+        failures=$((failures + 1))
+        err "$*"
+    }
+
+    log "opencode-termux doctor"
+    log "--------------------"
+    log "manager:  $APP_VERSION"
+    log "prefix:   $OT_PREFIX"
+    log "arch:     $OT_ARCH"
+    log ""
+
+    if is_termux; then doctor_ok "Termux environment"; else doctor_fail "Not running inside Termux"; fi
+    if [[ -n "$OT_RELEASE_ARCH" ]]; then
+        doctor_ok "Supported architecture ($OT_ARCH)"
+    else
+        doctor_fail "Unsupported architecture ($OT_ARCH)"
+    fi
+
+    if [[ -x "$OT_LOADER" ]]; then
+        doctor_ok "glibc loader ($OT_LOADER)"
+    else
+        doctor_fail "Missing glibc loader (pkg install glibc-repo glibc)"
+    fi
+    if [[ -f "$OT_GLIBC_DIR/lib/libc.so.6" ]]; then
+        doctor_ok "glibc libraries"
+    else
+        doctor_fail "Missing glibc libraries in $OT_GLIBC_DIR/lib"
+    fi
+    if [[ -f "$OT_BIN" ]]; then
+        doctor_ok "OpenCode binary"
+    else
+        doctor_fail "Missing OpenCode binary (opencode-termux install --from ...)"
+    fi
+    if [[ -f "$OT_SHIM" ]]; then
+        doctor_ok "exec shim"
+    else
+        doctor_fail "Missing exec shim (reinstall from the project checkout)"
+    fi
+    if [[ -x "$OT_LAUNCHER" ]]; then
+        doctor_ok "opencode launcher"
+    else
+        doctor_fail "Missing launcher (opencode-termux install)"
+    fi
+    if [[ -x "$OT_MANAGER" ]]; then
+        doctor_ok "opencode-termux manager"
+    else
+        doctor_fail "Missing manager (run install from the project checkout)"
+    fi
+
+    local current
+    current="$(installed_version)"
+    if [[ -n "$current" ]]; then
+        doctor_ok "Installed version: v$current"
+    else
+        doctor_warn "No installed-version record"
+    fi
+
+    if have rg || [[ -x "$OT_PREFIX/bin/rg" ]]; then
+        doctor_ok "ripgrep available"
+    else
+        doctor_warn "ripgrep is missing (pkg install ripgrep)"
+    fi
+    if have git; then
+        doctor_ok "git available"
+    else
+        doctor_warn "git is missing (optional; pkg install git)"
+    fi
+
+    local cert=""
+    for candidate in "$OT_PREFIX/etc/tls/cert.pem" \
+        "$OT_GLIBC_DIR/etc/ssl/certs/ca-certificates.crt"; do
+        if [[ -f "$candidate" ]]; then
+            cert="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$cert" ]]; then
+        doctor_ok "CA bundle ($cert)"
+    else
+        doctor_warn "No CA bundle found (pkg install ca-certificates)"
+    fi
+
+    if [[ -f "$OT_LAUNCHER" ]]; then
+        local output
+        if output="$(run_timeout 90 "$OT_LAUNCHER" --version 2>&1)"; then
+            doctor_ok "Launch check: $output"
+        else
+            doctor_fail "OpenCode does not launch"
+            [[ -n "$output" ]] && log "$output"
+        fi
+    fi
+
+    local free_kb
+    free_kb="$(df -Pk "$OT_PREFIX" 2>/dev/null | awk 'NR == 2 {print $4}')"
+    if [[ -n "$free_kb" && "$free_kb" -ge 300000 ]]; then
+        doctor_ok "Free space: $((free_kb / 1024)) MB"
+    elif [[ -n "$free_kb" ]]; then
+        doctor_warn "Low free space: $((free_kb / 1024)) MB"
+    fi
+
+    if [[ "$online" == "1" ]]; then
+        if have curl && curl -fsI --connect-timeout 10 https://github.com >/dev/null 2>&1; then
+            doctor_ok "GitHub reachable"
+        else
+            doctor_warn "GitHub is not reachable"
+        fi
+    else
+        doctor_ok "Network checks skipped (offline default)"
+    fi
+
+    log ""
+    if ((failures > 0)); then
+        err "$failures check(s) failed, $warnings warning(s)"
+        return 1
+    fi
+    if ((warnings > 0)); then
+        warn "All required checks passed with $warnings warning(s)"
+    else
+        ok "Everything looks good"
+    fi
+}
+
+cmd_uninstall() {
+    local purge=0 yes=0
+    while (($# > 0)); do
+        case "$1" in
+            --purge)
+                purge=1
+                shift
+                ;;
+            --yes | -y)
+                yes=1
+                shift
+                ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            *)
+                die "Unknown uninstall option: $1"
+                ;;
+        esac
+    done
+
+    if [[ "$yes" != "1" ]]; then
+        local answer=""
+        printf 'Remove OpenCode from %s? [y/N] ' "$OT_PREFIX" >&2
+        read -r answer || true
+        [[ "$answer" =~ ^[yY]$ ]] || {
+            log "Cancelled"
+            return 0
+        }
+    fi
+
+    rm -f "$OT_LAUNCHER" "$OT_MANAGER" "$OT_VERSION_FILE"
+    rm -rf "$OT_LIBEXEC" "$OT_STATE" "$OT_CACHE"
+    ok "OpenCode removed"
+
+    if [[ "$purge" == "1" ]]; then
+        if [[ "$yes" != "1" ]]; then
+            local answer=""
+            printf 'Also delete config, sessions and caches? [y/N] ' >&2
+            read -r answer || true
+            [[ "$answer" =~ ^[yY]$ ]] || {
+                log "Kept user data"
+                return 0
+            }
+        fi
+        rm -rf "$OT_HOME/.config/opencode" \
+            "$OT_HOME/.local/share/opencode" \
+            "$OT_HOME/.local/state/opencode" \
+            "$OT_HOME/.cache/opencode"
+        ok "Config, sessions and caches removed"
+    else
+        log "User data kept in ~/.config/opencode and ~/.local/share/opencode"
+    fi
+}
+
+cmd_version() {
+    printf 'opencode-termux %s\n' "$APP_VERSION"
+    local current
+    current="$(installed_version)"
+    if [[ -n "$current" ]]; then
+        printf 'opencode v%s\n' "$current"
+    elif [[ -x "$OT_LAUNCHER" ]]; then
+        "$OT_LAUNCHER" --version 2>/dev/null || true
+    else
+        printf 'opencode not installed\n'
+    fi
+}
+
+cmd_path() {
+    printf 'prefix=%s\n' "$OT_PREFIX"
+    printf 'glibc=%s\n' "$OT_GLIBC_DIR"
+    printf 'loader=%s\n' "$OT_LOADER"
+    printf 'binary=%s\n' "$OT_BIN"
+    printf 'shim=%s\n' "$OT_SHIM"
+    printf 'launcher=%s\n' "$OT_LAUNCHER"
+    printf 'manager=%s\n' "$OT_MANAGER"
+    printf 'state=%s\n' "$OT_STATE"
+    printf 'cache=%s\n' "$OT_CACHE"
+    printf 'config=%s\n' "$OT_HOME/.config/opencode"
+}
+
+cmd_run() {
+    [[ -x "$OT_LAUNCHER" ]] ||
+        die "OpenCode is not installed (run: opencode-termux install --from ...)"
+    exec "$OT_LAUNCHER" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+main() {
+    detect
+    local command="${1:-help}"
+    [[ $# -gt 0 ]] && shift
+
+    case "$command" in
+        install) cmd_install "$@" ;;
+        update | upgrade) cmd_update "$@" ;;
+        doctor) cmd_doctor "$@" ;;
+        uninstall | remove) cmd_uninstall "$@" ;;
+        version | --version | -v) cmd_version ;;
+        path) cmd_path ;;
+        run) cmd_run "$@" ;;
+        help | --help | -h) usage ;;
+        *)
+            err "Unknown command: $command"
+            usage
+            exit 1
+            ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    set -euo pipefail
+    main "$@"
+fi

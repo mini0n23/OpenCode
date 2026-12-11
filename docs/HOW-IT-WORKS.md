@@ -1,0 +1,109 @@
+# How opencode-termux works
+
+## The libc mismatch
+
+Termux runs on Android's bionic libc. The official OpenCode builds are Linux
+ELF executables linked against glibc and request an interpreter such as
+`/lib/ld-linux-aarch64.so.1`. Android does not have `/lib`, and adding
+`LD_LIBRARY_PATH` cannot fix a missing program interpreter. The kernel rejects
+the file before `main()` runs.
+
+Termux's `glibc` package installs a real glibc tree under `$PREFIX/glibc`:
+
+```text
+$PREFIX/glibc/lib/ld-linux-aarch64.so.1
+$PREFIX/glibc/lib/libc.so.6
+$PREFIX/glibc/lib/libm.so.6
+...
+```
+
+The launcher invokes that loader explicitly, with the glibc library directory:
+
+```sh
+exec "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" \
+    --library-path "$PREFIX/glibc/lib" \
+    "$PREFIX/libexec/opencode/opencode.bin" "$@"
+```
+
+The OpenCode file itself is never modified. Bun single-file executables use
+fixed offsets for their embedded payload, so tools such as `patchelf` can
+break them.
+
+## Why there is an exec shim
+
+OpenCode v2 starts a background service by spawning itself:
+
+```text
+[process.execPath, "serve", "--service", ...]
+```
+
+When a binary is started through an explicit loader, `process.execPath` is the
+loader, not the OpenCode binary. The child command therefore becomes:
+
+```text
+ld-linux-aarch64.so.1 serve --service ...
+```
+
+The loader tries to open a program named `serve` and exits with status 127.
+`execshim.so` is a tiny glibc shared object preloaded into the OpenCode
+process. It interposes the exec and spawn libc calls. When the requested path
+is a glibc loader and the first argument is `serve`, it inserts the real
+OpenCode path:
+
+```text
+ld-linux-aarch64.so.1 opencode.bin serve --service ...
+```
+
+Every other exec is passed through unchanged.
+
+Two details keep the shim contained:
+
+- A constructor unsets `LD_PRELOAD` in the current environment, because bionic
+  tools such as `git`, `rg` and MCP servers cannot load a glibc object.
+- A rewritten spawn receives a copy of the environment with `LD_PRELOAD`
+  removed for the same reason.
+
+The shim targets glibc 2.17 symbols and works with Termux's newer glibc
+runtime.
+
+## Files
+
+```text
+$PREFIX/bin/opencode                     generated launcher (POSIX sh)
+$PREFIX/bin/opencode-termux              manager CLI (bash)
+$PREFIX/libexec/opencode/opencode.bin    official binary, unmodified
+$PREFIX/libexec/opencode/execshim.so     exec/spawn shim
+$PREFIX/var/lib/opencode-termux/version  installed version record
+$PREFIX/var/cache/opencode-termux        optional local archives
+$PREFIX/glibc/...                        shared Termux glibc runtime
+~/.config/opencode                       normal OpenCode config
+```
+
+## Privacy choices
+
+The generated launcher:
+
+- unsets `LD_PRELOAD`, `LD_LIBRARY_PATH` and `LD_AUDIT` before starting;
+- unsets `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`, so
+  OpenCode cannot export logs or traces to an OTLP collector;
+- sets `OPENCODE_DISABLE_AUTOUPDATE=1`;
+- sets `DO_NOT_TRACK=1`;
+- sets `OPENCODE_DISABLE_MODELS_FETCH=1` unless `OT_ALLOW_MODELS_FETCH=1` is
+  present in the environment.
+
+The manager itself has no telemetry, self-update, or account. It contacts the
+network only for an explicit `--download` and leaves `pkg` to Termux when
+dependencies are installed.
+
+OpenCode still talks to the model provider configured inside OpenCode. That is
+the intended function of the tool and is not controlled by this launcher.
+
+## Limits
+
+- A physical Android device is required for the final runtime; this project
+  cannot emulate Android's app sandbox.
+- The glibc package is shared with other Termux applications.
+- The wrapper does not change OpenCode's own configuration, credentials, or
+  provider settings.
+- Removing the glibc package after installation breaks the launcher; remove
+  only when no other glibc program needs it.
