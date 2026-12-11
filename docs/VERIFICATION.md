@@ -197,7 +197,45 @@ execshim: attached pid=185788
 ```
 
 The TUI still rendered and the service still listened on loopback. Remote
-provider access requires `OT_ALLOW_REMOTE=1`; it is off by default.
+provider access requires an explicit mode; it is off by default.
+
+## OpenCode Go mode
+
+`OT_ALLOW_REMOTE=opencode-go` keeps the guard loaded and allows only
+`opencode.ai` and `models.opencode.ai`. The allowlist remembers resolved
+addresses, so TCP, UDP and DNS still go through the guard.
+
+```text
+$ OT_ALLOW_REMOTE=opencode-go opencode --version
+opencode v2.5.1
+
+$ OT_ALLOW_REMOTE=opencode-go opencode-termux doctor --offline
+ ok  local-only network guard
+ ok  Remote network limited to OpenCode hosts
+ ok  Launch check: opencode v2.5.1
+ ok  Everything looks good
+```
+
+```text
+$ OT_ALLOW_REMOTE=opencode-go opencode
+netlock: active pid=209078
+netlock: active pid=209088
+
+TUI: Ask anything... / Build · Big Pickle / 2.5.1
+```
+
+The allowlist itself was tested without contacting a network:
+
+```text
+$ LD_PRELOAD=netlock.so python3 -c 'socket.getaddrinfo("192.0.2.1", 80)'
+error: EAI_NONAME
+
+$ LD_PRELOAD=netlock.so OT_ALLOW_HOSTS=192.0.2.1 \
+    python3 -c 'socket.getaddrinfo("192.0.2.1", 80)'
+ok
+```
+
+Every remote host not on the allowlist remains blocked.
 
 ## aarch64 release asset
 
